@@ -72,9 +72,26 @@ curl --fail http://127.0.0.1:18303/api/auth/login \
 
 调优字段为 `components`。可查阅 `backend/src/domain/algorithm.py` 中的拟合、指标和导出字段。`fixture.py` 固定模拟数据随机种子，作业保存输入哈希及算法参数。演示数据用于验证代码和交接流程，门槛为该模拟团队的验收设置。
 
+## 换尺领用规则
+
+换板厚尺后，新尺读数不能直接当作旧尺口径入账。规则落在 `backend/src/domain/ruler_change/`，只依赖标准库，可独立于数据库离线核对：
+
+1. **求全部相容换算**：每片校准片给出新尺读数 x、旧尺读数 t 和允差 tol，要求 `|a·x + b − t| ≤ tol`。每条记录在换算参数平面 `(a, b)` 上是一条条带（两条半平面），Sutherland–Hodgman 裁剪求交集。交集为空表示没有相容的直线换算；无界交集无法穷尽核对，同样视为换算不可用。
+2. **三种指标逐项核对**：板的新尺读数 x 经换算得板厚 `a·x + b`，再由获批模型（`ApprovedModel`，在验收量程上要求单调）估计缝隙与回弹。换算厚度是 `(a, b)` 的线性函数，极值都在相容多边形顶点取得，因此枚举顶点换算即可覆盖“每一种相容换算”。板厚、缝隙、回弹三项在 *每一种* 换算下都落入指定版式（闭区间 + 样册小数位）才允许仅凭换算领板，任一项在任一换算下越界即拒绝。
+3. **无解时停用新尺换算**：晚到的校准记录让交集变空后，换算停用；有旧尺实测的板按实测板厚走同一套三项核对，达标后照常领用，既无相容换算又无旧尺实测的板拦截。
+4. **补录与装订确认并发**：`Ledger` 用单把可重入锁串行化所有状态迁移。换算无解时先入账的换算单转为 `held`，装订确认直接被拦；补齐合格旧尺实测后凭原领板单（同一 board_id、同一版式）回到 `accepted` 续装，补录不达标保持 `held`。旧尺实测入账的单不依赖换算，校准随后无解也不拦截。
+5. **已装板冻结原判**：`bound` 状态不再随新校准重判，`readback` 按领板单回读原始判定。
+
+离线测试：
+
+```bash
+cd backend
+python3 -I -m unittest discover -s tests -v
+```
+
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
+- `backend/src/domain/` 定义观测、算法、复核门槛和样本；`domain/ruler_change/` 实现换尺校准相容集（`geometry.py`、`calibration.py`）、版式核对（`formatting.py`）、获批模型与领板判定（`release.py`）以及并发台账（`ledger.py`），测试见 `backend/tests/`。
 - `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
